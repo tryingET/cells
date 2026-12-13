@@ -14,7 +14,8 @@
 (define-cell-lifecycle-tests "openai-codex"
   (:hooks 'nle::models-catalog-table :credential 'nle::responses-request-body 'nle::walk-provider-stream
           'nle::note-body-wire 'nle::list-provider-models 'nle::resolve-provider-credential
-          'nle::snapshot-effective-provider-config)
+          'nle::snapshot-effective-provider-config 'nle::gateway-target-json 'nle:turn-budget
+          'nle::call-provider)
   (:command "openai-codex")
   (:running (is (nle::find-lane-by-name "openai-codex" nil) "the lane is registered"))
   (:stopped (is (null (nle::find-lane-by-name "openai-codex" nil)) "and taken back out"))

@@ -153,6 +153,77 @@ Optional. The section is on unless it says `"enabled": false`:
 omp sends `originator: omp`, its own name. This cell sends `codex_cli_rs` by
 default, the Codex CLI's name, which `nodecode-codex-auth` already sends.
 
+## Persistent mode
+
+Refresh the signed-in account in `/models`, then select a supported Codex
+model such as GPT-6.3 Astra. Run `/persistent on` while the chat is idle.
+`/persistent status` shows whether this account and model match the
+selection, then reports the working deadline once a request has started.
+The gateway returns the label in the target's `codex_persistent` field.
+`/persistent off` restores ordinary requests. The bare command toggles the
+selection. Other text starts a task with persistence enabled.
+
+```text
+/persistent Watch the build until it ends, then report any failures.
+```
+
+Check the selected account without changing the chat with `/persistent check`.
+This reads its current listing. Refresh `/models` first for a fresh answer.
+Status shows why a selection is paused. During work it includes elapsed time
+since the first persistent request, reserved stream attempts, reported
+billable tokens, the earliest active wait and the rolling deadline.
+
+Set optional limits while idle. For example, to run for up to ten minutes,
+allow up to sixteen stream attempts and budget thirty tool calls, use
+
+```text
+/persistent limits seconds=600 requests=16 calls=30 tokens=100000
+/persistent on
+```
+
+`/persistent limits` reads this chat's settings. A new list replaces all
+four settings. Each supplied value must be a positive whole number. Settings
+survive toggling the mode. Use `/persistent limits clear` to remove them.
+The stricter native time, token and tool limits still apply. The mode adds
+no spending limit until you set one.
+
+Requests count primary stream attempts including retries once persistence
+is active. Side calls, listings and prompt-cache replays are excluded.
+Time and billed tokens are checked before another stream. An in-flight
+request can exceed either limit. The host charges input, output and reasoning
+tokens and excludes cache reads. Usage can be missing or estimated. These
+controls cannot guarantee a currency or subscription quota ceiling.
+A 12-hour renewal leaves the original start time and request count intact.
+
+The selection belongs to this chat. Switching accounts or models pauses it.
+A parent can explicitly request a pinned child by passing the opaque result
+of `persistent-binding` and an absolute deadline in Common Lisp universal
+time to `select-persistent-child`.
+Only an unused detached child of the same parent is eligible. A pinned
+turn refuses a changed account or model and disables provider failover.
+After an interruption the host resumes with a result for the interrupted
+wait. The original turn's time and request counts still apply.
+
+New chats and forks start with it off. A missing capability, failed refresh
+or invalidated listing prevents activation. Refresh the listing after upgrading
+from an older cell. The account must list `persistent` and the supported
+24-hour budget with a 12-hour renewal interval. The cell ignores instruction
+text in the listing.
+
+Each active turn gets a working deadline. The first request after 12 hours
+renews it from the current time. This is guidance for the LLM. A final answer
+ends the turn. Keep Nodecode running. Existing cancellation, timeouts, tool
+restrictions, quota and turn budgets still apply. Long tasks may use more
+quota. Use a steer to interrupt a wait or stop the turn to cancel it.
+Nodecode promotes a parked steer to a new turn with its own deadline.
+
+The Codex subscription request uses `reasoning.effort = "disabled"` during
+the override. Your `/think` choice stays intact. The cell adds working
+instructions and a UTC reminder to each eligible request, including after
+history eviction. Unrestricted tool rounds can call `codex_sleep` for 1 to
+43,200 whole seconds. The host executes the wait locally. There is no timer
+worker, scheduled wake, or automatic follow-up after the final answer.
+
 ## Prices
 
 omp prices each Codex model at its OpenAI API list price, so the Dashboard

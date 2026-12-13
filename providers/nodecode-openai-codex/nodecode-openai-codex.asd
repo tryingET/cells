@@ -27,6 +27,11 @@
                (:file "compatibility")
                (:file "catalog-state")
                (:file "catalog")
+               (:file "persistent-state")
+               (:file "persistent-limits")
+               (:file "persistent-child")
+               (:file "persistent")
+               (:file "persistent-badge")
                (:file "cell"))
   :in-order-to ((test-op (test-op "nodecode-openai-codex/test"))))
 
@@ -37,6 +42,7 @@
   :pathname "test/"
   :serial t
   :components ((:file "cell-test")
-               (:file "catalog-test"))
+               (:file "catalog-test")
+               (:file "persistent-test"))
   :perform (test-op (operation component)
                     (uiop:symbol-call '#:nodecode.test '#:run-openai-codex-tests)))

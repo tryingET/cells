@@ -6,7 +6,8 @@
 ;;;; START-CELL in it.
 
 (defpackage #:nodecode-openai-codex
-  (:use #:cl))
+  (:use #:cl)
+  (:export #:persistent-binding #:select-persistent-child))
 
 (in-package #:nodecode-openai-codex)
 

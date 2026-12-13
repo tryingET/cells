@@ -1,3 +1,7 @@
+Persistent mode behavior was informed by IgorWarzocha/howaboua-agent-stuff
+packages/pi-codex-provider at b0487bf5d0dcf0431cbfc76f26c4a6d75a08e414.
+Copyright (c) 2026 Igor Warzocha. MIT license terms below.
+
 nodecode-openai-codex ports the openai-codex provider and sign-in of oh-my-pi
 (https://github.com/can1357/oh-my-pi, commit c9383c1f327521006715f9eb6a33f541cb215521):
 its oauth-code login and refresh rules, its ChatGPT callback, PKCE and token

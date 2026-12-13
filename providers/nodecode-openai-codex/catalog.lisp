@@ -49,6 +49,8 @@ bundled row's when there is one, else left unsaid."
        :opt "output" (nlk:json-value bundled :integer "output")
        :when efforts "reasoning" t
        "efforts" (coerce efforts 'vector)
+       :opt "persistent_budget" (nlk:json-value model :integer "model_messages" "persistent_turn_budget" "budget_seconds")
+       :opt "persistent_refresh" (nlk:json-value model :integer "model_messages" "persistent_turn_budget" "refresh_interval_seconds")
        "input" (let ((inputs (remove-if-not #'stringp (or (nlk:json-value model :array "input_modalities") #()))))
                  (if (plusp (length inputs)) inputs #("text")))
        :opt "cost" (nlk:json-value bundled :object "cost")

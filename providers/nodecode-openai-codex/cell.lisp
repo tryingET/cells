@@ -3,7 +3,7 @@
 ;;;; SPDX-License-Identifier: MIT
 ;;;;
 ;;;; A lane and hooks, each declining for every provider and lane but
-;;;; this one's, and one slash command:
+;;;; this one's, and two slash commands:
 ;;;;
 ;;;;   the openai-codex lane    the Responses fold under a name and a family
 ;;;;                            of its own (provider.lisp MAKE-LANE)
@@ -24,6 +24,7 @@
 ;;;;   NOTE-BODY-WIRE           the response headers' sticky-routing token and
 ;;;;                            models etag, sent back on the turn's next round
 ;;;;   /openai-codex            login, code ADDRESS, logout, status
+;;;;   /persistent              opt in for a selected chat, account and model
 ;;;;
 ;;;; Beside nodecode-codex-auth: that cell answers the :CREDENTIAL point for
 ;;;; openai-family lanes from whatever oauth_tokens holds. This lane's family
@@ -142,12 +143,17 @@ credential and a round is refused with what to do."
                                 (config (nle::compiled-turn-context-provider-config context)))
   "RESPONSES-REQUEST-BODY advice: a round on this lane is the Codex request."
   (when (and (ours-p config) (hash-table-p body))
-    (shape-body body context))
+    (shape-body body context)
+    (persistent-body body context))
   body)
 
 (defun walk (next fold &rest keys &key config headers &allow-other-keys)
   "WALK-PROVIDER-STREAM advice: a round on this lane carries the Codex
 headers, and its stream is read the Codex way."
+  ;; Count each admitted stream attempt, including retries. Catalogue
+  ;; lookups, prompt-cache replays and side calls have no managed request.
+  (when (and (getf *persistent-request* :managed) (not nle::*replay-request-json*))
+    (reserve-request (getf *persistent-request* :session) (getf *persistent-request* :turn)))
   (if (ours-p config)
       (let ((*account-scope* (nle::credential-attribute config :catalogue-owner))
             (*round-provider* (nle::effective-provider-config-provider config)))
@@ -169,6 +175,8 @@ waiting sign-in and clear what the cell said."
   (clear-catalogue)
   (select-release)
   (load-snapshots)
+  (setf *wait-generation* (gensym))
+  (nle:on-stop (lambda () (setf *wait-generation* nil)))
   (when (fboundp 'nle::provider-listing-context)
     (nle:hook 'nle::provider-listing-context +key+ #'listing-context)
     (nle:on-stop (lambda () (nle:unhook 'nle::provider-listing-context +key+))))
@@ -195,6 +203,11 @@ waiting sign-in and clear what the cell said."
     ("client_version" :string :default ""
      :doc "Codex release for listings and chat. Empty selects the built-in release. Older or unsupported overrides are ignored."))
   (:start #'start)
+  (:hook 'nle::gateway-target-json #'persistent-target-json)
+  (:command "persistent" 'persistent-command :description "Toggle Persistent for this Codex chat or start a task"
+            :argument-hint "[on | off | status | check | limits | TASK]")
+  (:hook 'nle:turn-budget #'persistent-budget)
+  (:hook 'nle::call-provider #'persistent-dispatch)
   (:hook 'nle::models-catalog-table #'catalog)
   (:hook :credential #'credential)
   (:hook 'nle::resolve-provider-credential #'resolve-account)
