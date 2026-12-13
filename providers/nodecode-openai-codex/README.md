@@ -91,12 +91,14 @@ account: `GET <codex base>/models?client_version=V`, with the account's own
 bearer. `models.json` is the fallback before the first answer and when the
 backend cannot be reached; it is not the list.
 
-- **What is asked.** The backend withholds a model from a client older than
-  the model's `minimal_client_version`, without an error. The listing
-  therefore asks with a ceiling version (`99.0.0`, or `client_version` when
-  set), so a new model appears without a source change. A round names the
-  version the cell was written against (`0.159.0`), or the chosen model's
-  `minimal_client_version` when that is newer.
+- **Which release.** The default is `0.177.1` for both listing and chat.
+  Set `client_version` to a supported stable release from `0.177.1` through
+  `0.201.0` to override it at startup. The catalogue status explains a
+  rejected override. A chat may use a newer minimum from the selected row
+  within the supported range. The cell omits unsupported rows and refuses a
+  direct choice that would require an unsupported release.
+  If a newer model is absent, the service may have withheld it for this
+  release or for this account.
 - **What is offered.** Rows with `visibility: list`. Hidden rows are not
   offered. Context window, reasoning efforts and input kinds come from the
   row; prices come from `models.json` where it knows the model. The image
@@ -116,13 +118,15 @@ backend cannot be reached; it is not the list.
   `https://chatgpt.com/backend-api/codex`, never follows redirects, and
   refuses a different base before resolving a credential. A custom
   `base_url` still applies to rounds; it does not receive listing credentials.
-- **When it fails.** The listing answers no rows and the reason; the host
-  keeps the rows it had and shows the reason. `/openai-codex status` says
-  per provider whether the catalogue is live or bundled, when it was asked
-  and the last failure.
-
-Not observed: a chat round on a model whose `minimal_client_version` is above
-`0.159.0`. The version sent for it follows the backend's own row.
+- **When it fails.** A failed refresh preserves the last verified rows of
+  the same account. `/openai-codex status` shows their source, age, any
+  invalidation and a sanitized reason. Only a matching release and locally
+  verified sign-in can restore rows after a restart. Refresh `/models`
+  once after upgrading from the old cache format.
+- **When the account changes.** Both successful and failed replies from an
+  earlier sign-in are discarded. Each round selects capabilities and sticky
+  routing state for its own account. A changed listing tag or a model
+  refusal invalidates the current host listing without replaying the round.
 
 ## Install
 
@@ -140,7 +144,7 @@ Optional. The section is on unless it says `"enabled": false`:
     "base_url": "https://chatgpt.com/backend-api",
     // the client name the sign-in and every request carry
     "originator": "codex_cli_rs",
-    // the client_version the model listing is asked with; empty asks with a ceiling
+    // empty selects the built-in release for listings and chat
     "client_version": ""
   }
 }
@@ -166,9 +170,8 @@ billed per token.
   an attestation provider (DeviceCheck), and Nodecode has none.
 - Provider-native compaction (`openai-codex-compaction.ts`, the remote
   compaction route). Nodecode shrinks its own context.
-- The npm lookup omp uses to learn the newest Codex release. The listing
-  asks with a ceiling `client_version` instead (see Models above), so no
-  second network source decides what is offered.
+- The npm lookup omp uses to learn the newest Codex release. See Models
+  above for the local version setting.
 - Effort carried as `configuration_update` items (GPT-6 Astra's stable
   effort). Each request sends its own effort.
 
@@ -184,13 +187,14 @@ billed per token.
 
 ## Test
 
-From this repository's root:
+From the repository root, run the cell's tests against the pinned Nodecode
+checkout. Set `NODECODE_SRC` if it is outside `~/nodecode/nodecode`.
 
 ```sh
-tools/test-cell.sh nodecode-openai-codex
+.github/test-cell.sh providers/nodecode-openai-codex
 ```
 
-The sign-in's callback listens on a free loopback port the test dials. Every
-OpenAI endpoint is a stubbed `dex:post`, so nothing reaches OpenAI.
+The sign-in test dials a free loopback port. Listing and chat tests use
+synthetic responses in a network namespace with only loopback available.
 
 MIT licensed.

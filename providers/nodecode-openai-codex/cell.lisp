@@ -2,7 +2,7 @@
 ;;;;
 ;;;; SPDX-License-Identifier: MIT
 ;;;;
-;;;; A lane and five hooks, each declining for every provider and lane but
+;;;; A lane and hooks, each declining for every provider and lane but
 ;;;; this one's, and one slash command:
 ;;;;
 ;;;;   the openai-codex lane    the Responses fold under a name and a family
@@ -15,6 +15,9 @@
 ;;;;                            first when it is about to expire, carrying the
 ;;;;                            account and residency headers; else
 ;;;;                            OPENAI_CODEX_OAUTH_TOKEN; else nothing
+;;;;   LIST-PROVIDER-MODELS     the account's own catalogue at the official endpoint
+;;;;   RESOLVE-PROVIDER-CREDENTIAL and SNAPSHOT-EFFECTIVE-PROVIDER-CONFIG
+;;;;                            bind the selected login and its capabilities together
 ;;;;   RESPONSES-REQUEST-BODY   a round on this lane is the Codex request
 ;;;;   WALK-PROVIDER-STREAM     ... with the Codex headers, and its stream read
 ;;;;                            the Codex way
@@ -43,24 +46,24 @@
   "Whether the frozen provider CONFIG rides this cell's lane."
   (and config (equal (nle::effective-provider-config-lane config) +lane+)))
 
-(defvar *catalog* (cons nil nil)
-  "(BASE . MERGED): the last catalog the core answered, and that catalog with
-openai-codex's row in it.")
+(defvar *freeze-catalog* nil "Exact provider row during capability selection only.")
+(defvar *freeze-credential* nil "One selected credential for listing and host config freeze.")
 
-(defvar *merged-generation* nil)
+(defvar *catalog* nil "One immutable memo: base, account/generation/time key, merged catalog.")
 
-(defun catalog (next &aux (base (funcall next)) (memo *catalog*) (generation *catalogue-generation*))
-  "MODELS-CATALOG-TABLE advice: the catalog with openai-codex's row, made once
-per catalog the core reads."
-  (if (and (car memo) (eq (car memo) base) (eql generation *merged-generation*))
-      (cdr memo)
-      (let ((merged (make-hash-table :test 'equal)))
-        (when (hash-table-p base)
-          (maphash (lambda (id provider) (setf (gethash id merged) provider)) base))
-        (setf (gethash +provider+ merged)
-              (catalog-row (and (hash-table-p base) (gethash +provider+ base))))
-        (setf *catalog* (cons base merged) *merged-generation* generation)
-        merged)))
+(defun catalog (next &aux (base (unless *freeze-catalog* (funcall next))) (memo *catalog*))
+  "Cache the merged native row by generation and the second used to show age."
+  (when *freeze-catalog* (return-from catalog *freeze-catalog*))
+  (let ((key (list *catalogue-generation* (get-universal-time))))
+    (when (and memo (eq (first memo) base) (equal key (second memo)))
+      (return-from catalog (third memo)))
+    (let ((merged (make-hash-table :test 'equal)))
+      (when (hash-table-p base)
+        (maphash (lambda (id provider) (setf (gethash id merged) provider)) base))
+      (setf (gethash +provider+ merged)
+            (catalog-row (and (hash-table-p base) (gethash +provider+ base))))
+      (setf *catalog* (list base key merged))
+      merged)))
 
 (defun entry-credential (entry source)
   "The credential the access token of ENTRY (a stored entry, or an object
@@ -74,23 +77,66 @@ holding only access_token) sends, from SOURCE."
                                                   `(("x-openai-internal-codex-residency" . ,residency))))
                                :installation-id (nlk:json-value entry :text "installation_id")))))
 
-(defun credential (op next)
-  "Resolve just this sign-in, refreshing for a request but never for a probe."
-  (unless (equal (getf op :provider) +provider+)
-    (return-from credential (funcall next op)))
-  (let* ((entry (stored-entry (getf op :auth)))
-         (endpoint (getf op :endpoint))
-         (credential (cond (entry
-                            (entry-credential (if endpoint (fresh-entry (getf op :auth-path) entry) entry)
-                                              :oauth))
-                           ((some #'nle::credential-env +env+)
-                            (entry-credential (nlk:json-object "access_token" (some #'nle::credential-env +env+)) :env))
-                           (endpoint
-                            (error 'nle:credential-error
-                                   :detail "openai-codex: not signed in; sign in from /openai-codex"))
-                           (t (nle:make-credential "public" :public)))))
-    (when endpoint (note-account +provider+ (credential-scope credential)))
+(defun native-credential (entry source endpoint expected)
+  (let ((credential (entry-credential entry source)))
+    (when endpoint
+      (setf (getf (getf credential :attributes) :catalogue-owner)
+            (note-account +provider+ (native-identity (nle:credential-key credential) entry) expected)))
     credential))
+
+(defun credential (op next)
+  "The :CREDENTIAL answer for openai-codex: the saved sign-in, refreshed when
+due, else the token OPENAI_CODEX_OAUTH_TOKEN holds; else a probe reads as no
+credential and a round is refused with what to do."
+  ;; Never NEXT for this provider: the ladder's environment rung knows the
+  ;; four core families, not this lane's. A refresh is a round's business: a
+  ;; probe (no endpoint) reads the store as it is, without the network.
+  (if (equal (getf op :provider) +provider+)
+      (let* ((entry (stored-entry (getf op :auth))) (endpoint (getf op :endpoint))
+             (expected (and endpoint (resolution-owner +provider+))))
+        (cond (entry
+               (native-credential (if endpoint (fresh-entry (getf op :auth-path) entry) entry)
+                                  :oauth endpoint expected))
+              ((some #'nle::credential-env +env+)
+               (native-credential (nlk:json-object "access_token" (some #'nle::credential-env +env+))
+                                  :env endpoint expected))
+              ((getf op :endpoint)
+               (error 'nle:credential-error
+                      :detail "openai-codex: not signed in; sign in from /openai-codex"))
+              (t (nle:make-credential "public" :public))))
+      (funcall next op)))
+
+(defun resolve-account (next provider &rest keys &key (auth-path nle::*auth-file-path*) probe &allow-other-keys)
+  "Ownership uses the caller's actual store, never an unrelated global store."
+  (if (and *freeze-credential* (not probe) (equal provider (first *freeze-credential*))
+           (equal auth-path (second *freeze-credential*)))
+      (third *freeze-credential*)
+      (let ((nle::*auth-file-path* auth-path)) (apply next provider keys))))
+
+(defun freeze-account (next &rest args)
+  "Resolve the account before the host freezes its capability, not afterwards."
+  (let ((provider (or (first args) nle::*provider*)) (model (or (second args) nle::*model*)))
+    (unless (codex-provider-p provider) (return-from freeze-account (apply next args)))
+    (let* ((expected (resolution-owner provider))
+           (credential (nle::resolve-provider-credential provider))
+           (owner (getf (getf credential :attributes) :catalogue-owner))
+           (*freeze-credential* (list provider nle::*auth-file-path* credential)))
+      ;; A higher-priority key can bypass :CREDENTIAL entirely. It must not
+      ;; get capabilities from the previous OAuth identity in the same slot.
+      (unless owner (note-account provider nil expected))
+      (when owner
+        (bootstrap-catalogue provider owner model)
+        (check-minimum (catalogue-model provider model owner)))
+      ;; MODELS-CATALOG-ENTRY and effort consensus otherwise fall back to
+      ;; another provider. Isolate both the table and capability memo.
+      (let* ((*freeze-catalog* (let ((table (make-hash-table :test 'equal)))
+                                (setf (gethash provider table) (catalog-row nil provider)) table))
+             (nle::*model-capability-memo* nil)
+             (config (apply next args)))
+        (unless (if owner (equal owner (resolution-owner provider))
+                    (null (catalogue-scope (read-catalogue provider))))
+          (nle::credential-fail "Codex account changed during selection"))
+        config))))
 
 (defun body (next context &aux (body (funcall next context))
                                 (config (nle::compiled-turn-context-provider-config context)))
@@ -103,24 +149,39 @@ holding only access_token) sends, from SOURCE."
   "WALK-PROVIDER-STREAM advice: a round on this lane carries the Codex
 headers, and its stream is read the Codex way."
   (if (ours-p config)
-      (let ((*round-provider* (nle::effective-provider-config-provider config)))
+      (let ((*account-scope* (nle::credential-attribute config :catalogue-owner))
+            (*round-provider* (nle::effective-provider-config-provider config)))
         (ensure-catalogue config)
-        (apply next (codex-fold fold) :headers (append headers (round-headers config))
-               (alexandria:remove-from-plist keys :headers)))
+        (handler-bind ((nle::provider-error
+                         (lambda (condition)
+                           (unless (typep condition 'nle::provider-refused)
+                             (note-rejection nil (nle::provider-error-detail condition)
+                                             (let ((kind (find-class 'nle::provider-catalog-refusal nil)))
+                                               (and kind (typep condition kind))))))))
+          (apply next (codex-fold fold) :headers (append headers (round-headers config))
+                 (alexandria:remove-from-plist keys :headers))))
       (apply next fold keys)))
 
 (defun start ()
   "Register the lane; on stop take it out, drop the merged catalog, end a
 waiting sign-in and clear what the cell said."
-  (setf *catalog* (cons nil nil))
+  (setf *catalog* nil)
   (clear-catalogue)
+  (select-release)
   (load-snapshots)
+  (when (fboundp 'nle::provider-listing-context)
+    (nle:hook 'nle::provider-listing-context +key+ #'listing-context)
+    (nle:on-stop (lambda () (nle:unhook 'nle::provider-listing-context +key+))))
   (let ((lane (make-lane)))
     (nle::register-provider-lane lane)
     (nle:on-stop (lambda ()
                    (setf nle::*provider-lanes* (remove lane nle::*provider-lanes*))
-                   (setf *catalog* (cons nil nil))
+                   (setf *catalog* nil)
                    (clear-catalogue)
+                   ;; Discard account-bound routing state along with its ticket.
+                   (maphash (lambda (key value)
+                              (declare (ignore value))
+                              (when (consp key) (remhash key *threads*))) *threads*)
                    (cancel-login)
                    (nle:notice nil :key +key+)))))
 
@@ -132,10 +193,12 @@ waiting sign-in and clear what the cell said."
     ("originator" :string :default "codex_cli_rs"
      :doc "the client name the sign-in and every request carry")
     ("client_version" :string :default ""
-     :doc "client version sent for a model listing; empty asks for the full catalogue"))
+     :doc "Codex release for listings and chat. Empty selects the built-in release. Older or unsupported overrides are ignored."))
   (:start #'start)
   (:hook 'nle::models-catalog-table #'catalog)
   (:hook :credential #'credential)
+  (:hook 'nle::resolve-provider-credential #'resolve-account)
+  (:hook 'nle::snapshot-effective-provider-config #'freeze-account)
   (:hook 'nle::list-provider-models #'listing)
   (:hook 'nle::responses-request-body #'body)
   (:hook 'nle::walk-provider-stream #'walk)

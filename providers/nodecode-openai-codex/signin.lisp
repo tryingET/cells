@@ -427,6 +427,7 @@ DEADLINE (a universal time)."
                                                        :opt "installation_id"
                                                        (nlk:json-value previous :text "installation_id"))))))
                       (bt2:with-lock-held (*store-lock*) (save-entry path entry))
+                      (forget-catalogue +provider+)
                       (say (format nil "openai-codex: signed in~@[ as ~a~]~@[ (~a)~]; /models lists the Codex models under openai-codex/"
                                    (nlk:json-value entry :text "email")
                                    (nlk:json-value entry :text "org_name")))))))

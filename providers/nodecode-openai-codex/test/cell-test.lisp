@@ -13,7 +13,8 @@
 
 (define-cell-lifecycle-tests "openai-codex"
   (:hooks 'nle::models-catalog-table :credential 'nle::responses-request-body 'nle::walk-provider-stream
-          'nle::note-body-wire)
+          'nle::note-body-wire 'nle::list-provider-models 'nle::resolve-provider-credential
+          'nle::snapshot-effective-provider-config)
   (:command "openai-codex")
   (:running (is (nle::find-lane-by-name "openai-codex" nil) "the lane is registered"))
   (:stopped (is (null (nle::find-lane-by-name "openai-codex" nil)) "and taken back out"))
@@ -377,7 +378,7 @@ auth.json AUTH holding STORE, URL its authorization address and POSTS the
       (is (equal "eu" (oc-header headers "x-openai-internal-codex-residency")))
       (is (equal "codex_cli_rs" (oc-header headers "originator")))
       (is (equal "responses=experimental" (oc-header headers "OpenAI-Beta")))
-      (is (equal "0.159.0" (oc-header headers "version")))
+      (is (equal "0.177.1" (oc-header headers "version")))
       (is (equal "model=gpt-6.1-sol" (oc-header headers "x-codex-routing-hint")))
       (is (equal "text/event-stream" (oc-header headers "accept")))
       (is (oc-header headers "thread-id"))

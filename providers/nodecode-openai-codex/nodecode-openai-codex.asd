@@ -24,6 +24,8 @@
   :components ((:file "package")
                (:file "provider")
                (:file "signin")
+               (:file "compatibility")
+               (:file "catalog-state")
                (:file "catalog")
                (:file "cell"))
   :in-order-to ((test-op (test-op "nodecode-openai-codex/test"))))

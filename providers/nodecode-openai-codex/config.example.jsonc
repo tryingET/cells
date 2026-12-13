@@ -11,6 +11,9 @@
     "base_url": "https://chatgpt.com/backend-api",
 
     // The client name the sign-in and every request carry.
-    "originator": "codex_cli_rs"
+    "originator": "codex_cli_rs",
+
+    // Empty selects the built-in release for listings and chat.
+    "client_version": ""
   }
 }

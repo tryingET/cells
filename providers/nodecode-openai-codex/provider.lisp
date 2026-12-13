@@ -38,9 +38,8 @@ endpoint is <base>/codex/responses.")
   "The environment variable omp reads a Codex access token from, when no
 sign-in is saved.")
 
-(defparameter +client-version+ "0.159.0"
-  "The Codex CLI release this client says it is (omp's CODEX_CLIENT_VERSION):
-the backend gates which models it serves on it.")
+(defparameter +client-version+ "0.177.1"
+  "The built-in release for model listings and Responses rounds.")
 
 (defparameter +auth-claim+ "https://api.openai.com/auth"
   "The JWT claim namespace that carries the ChatGPT account, plan and residency.")
@@ -191,21 +190,27 @@ omp's getCodexResidency."
 (defvar *threads* (make-hash-table :test 'equal :synchronized t)
   "Session id -> its THREAD; \"\" for rounds outside any turn.")
 
+(defvar *account-scope* nil
+  "The opaque account ticket while a Codex response is folded.")
+
 (defvar *round-provider* nil "The provider id of the round being walked.")
 
 (defvar *installation* (uuid)
   "The installation id a sign-in that saved none is sent under: this process's.")
 
-(defun round-thread (&aux (turn (nle:turn)) (session (getf turn :session-id))
-                          (key (getf turn :turn-id)))
+(defun round-thread (&optional config &aux (turn (nle:turn)) (session (getf turn :session-id))
+                                           (key (getf turn :turn-id))
+                                           (account (or (and config (nle::credential-attribute config :catalogue-owner))
+                                                        *account-scope*))
+                                           (scope (if account (list (or session "") account) (or session ""))))
   "(values THREAD SESSION-ID): the identity of the round this thread runs,
 a new Codex turn opened when Nodecode's turn moved; SESSION-ID is NIL outside
 a turn."
-  (let ((thread (or (gethash (or session "") *threads*)
+  (let ((thread (or (gethash scope *threads*)
                     (progn
                       ;; a bound, not an eviction policy: identities are cheap to remake
                       (when (> (hash-table-count *threads*) 1024) (clrhash *threads*))
-                      (setf (gethash (or session "") *threads*)
+                      (setf (gethash scope *threads*)
                             (if session (make-thread :session session) (make-thread)))))))
     (unless (and (equal key (thread-turn-key thread)) (thread-turn thread))
       (setf (thread-turn-key thread) key
@@ -292,7 +297,7 @@ once, then remembered. An item whose bytes carry no id key is itself."
 (defun shape-body (body context &aux (config (nle::compiled-turn-context-provider-config context)))
   "BODY, the Responses request the core built for CONTEXT, as the Codex
 backend takes it (omp's transformRequestBody)."
-  (multiple-value-bind (thread) (round-thread)
+  (multiple-value-bind (thread) (round-thread config)
     (let ((installation (installation-id config))
           (effort (nle::effective-provider-config-reasoning-effort config)))
       ;; the backend refuses a caller's output cap and every sampling control
@@ -314,7 +319,7 @@ backend takes it (omp's transformRequestBody)."
 (defun round-headers (config)
   "The headers a Codex round carries beside its bearer (omp's
 createCodexHeaders); the account and residency ride on the credential."
-  (multiple-value-bind (thread session) (round-thread)
+  (multiple-value-bind (thread session) (round-thread config)
     (let ((installation (installation-id config)))
       `(("OpenAI-Beta" . "responses=experimental")
         ("originator" . ,(setting :originator))
@@ -343,13 +348,44 @@ response headers to; only the Codex backend sends these two."
   (multiple-value-prog1 (funcall next endpoint request-json session response-headers)
     (let ((state (nlk:json-value response-headers :text "x-codex-turn-state"))
           (etag (nlk:json-value response-headers :text "x-models-etag")))
-      (when (or state etag)
+      (when (and *round-provider* (or state etag))
         (let ((thread (round-thread)))
           (when (and state (null (thread-turn-state thread)))
             (setf (thread-turn-state thread) state))
           (when etag
             (setf (thread-models-etag thread) etag)
-            (note-models-etag *round-provider* etag)))))))
+            (invalidate-listing *round-provider* *account-scope* nil etag)))))))
+
+(defun refuse-catalogue (detail)
+  ;; The host's turn replay and raw evidence guards recognize this exact
+  ;; condition. Legacy hosts only know the general non-retryable refusal.
+  (error (if (find-class 'nle::provider-catalog-refusal nil)
+             'nle::provider-catalog-refusal 'nle::provider-refused)
+         :status 400 :detail detail))
+
+(defun note-rejection (code message &optional already-classified)
+  "Classify only specific model/version refusals. Never save the wire's text."
+  (when (and *round-provider* *account-scope*)
+    (let* ((text (if (stringp message) (subseq message 0 (min 2048 (length message))) ""))
+           (version (member code '("client_version_too_old" "unsupported_client_version") :test #'string-equal))
+           ;; HTTP refusals reach WALK as sanitized detail, not a wire code.
+           (plan (or (string-equal code "usage_not_included")
+                     (equal text "Your plan does not include this model")
+                     (equal text "usage_not_included: Your plan does not include this model")))
+           (model (member code '("model_not_found" "model_not_supported" "model_not_available"
+                                 "model_not_in_accessible_catalog") :test #'string-equal))
+           (reason (cond (plan "model unavailable")
+                         ((or version (cl-ppcre:scan "(?i)(upgrade|update) .{0,30}codex|client version .{0,30}(old|unsupported)" text))
+                          "client mismatch")
+                         ((or model (cl-ppcre:scan "(?i)model .{0,120}(not (available|supported|found|in (the )?accessible catalog)|does not exist)|access to (this |the )?model" text))
+                          "model unavailable"))))
+      (when reason
+        (invalidate-listing *round-provider* *account-scope* reason)
+        (unless already-classified
+          (refuse-catalogue
+           (cond (plan "Your plan does not include this model")
+                 ((equal reason "client mismatch") "Codex client mismatch; check /openai-codex status")
+                 (t "Codex model unavailable; refresh /models for this account"))))))))
 
 (defun failure-frame (frame)
   "The error frame a response.failed FRAME means: its error's code and words,
@@ -360,6 +396,7 @@ for the lane's terminal error to classify (omp's createCodexProviderStreamError)
          (message (or (nlk:json-value failure :string "message")
                       (nlk:json-value frame :string "response" "message")
                       "")))
+    (note-rejection code message)
     (nlk:json-object "type" "error"
                      :opt "code" code
                      "message" (format nil "Codex response failed: ~a~@[ (code=~a)~]"
@@ -377,6 +414,9 @@ for the lane's terminal error to classify (omp's createCodexProviderStreamError)
              (setf (gethash "type" frame) "response.completed"))
             ((equal type "response.failed")
              (setf frame (failure-frame frame)))
+            ((equal type "error")
+             (let ((detail (or (nlk:json-value frame :object "error") frame)))
+               (note-rejection (nlk:json-value detail :text "code") (nlk:json-value detail :text "message"))))
             ((equal type "response.metadata")
              (alexandria:when-let (state (some (lambda (key)
                                                  (nlk:json-value frame :text "headers" key))
